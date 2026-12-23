@@ -402,3 +402,29 @@ def dir_stamp():
 def safe_dir_name(text):
     s = re.sub(r"[^\w\-.]+", "_", str(text), flags=re.UNICODE).strip("_")
     return s[:80] or "package"
+
+
+def stat_sig(path):
+    """(размер, время изменения) файла или папки; None, если его нет."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
+
+
+def folder_sig(folder, *extra):
+    """Отпечаток папки пакета для кэшей списков: её время изменения, имена, размеры и времена
+    файлов первого уровня и отпечатки дополнительных файлов (манифест рядом с папкой и т. п.).
+    Один просмотр каталога вместо разбора XML и архивов; на Windows os.scandir отдаёт
+    размеры и времена без отдельного запроса на каждый файл."""
+    entries = []
+    with os.scandir(folder) as it:
+        for e in it:
+            try:
+                st = e.stat()
+                entries.append((e.name, e.is_dir(), st.st_size, st.st_mtime_ns))
+            except OSError:  # файл удалили, пока смотрели
+                entries.append((e.name, None, None, None))
+    entries.sort()
+    return stat_sig(folder), tuple(entries), tuple(stat_sig(p) for p in extra)

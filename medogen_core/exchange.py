@@ -6,9 +6,10 @@ import datetime as dt
 import json
 import os
 import shutil
+import threading
 
 from .builder import manifest_path
-from .common import MedoError, load_json
+from .common import MedoError, folder_sig, load_json
 from .reply import read_package
 
 
@@ -38,6 +39,29 @@ def _is_package(folder):
     return os.path.isfile(os.path.join(folder, "envelope.ini"))
 
 
+_OUT_CACHE = {}  # папка пакета в OUT → (отпечаток, сведения из message.xml)
+_OUT_LOCK = threading.Lock()
+
+
+def _out_info(folder):
+    """Сведения о пакете OUT; пакет разбирается заново, только если изменились его файлы."""
+    sig = folder_sig(folder)
+    with _OUT_LOCK:
+        hit = _OUT_CACHE.get(folder)
+    if hit and hit[0] == sig:
+        return dict(hit[1])
+    try:
+        info = read_package(folder)
+        item = {"format": info.get("format"), "msg_uid": info.get("msg_uid"),
+                "from": info.get("source"), "to": info.get("receivers", []),
+                "reg_number": info.get("doc_number"), "reg_date": info.get("doc_date")}
+    except Exception as e:  # пакет может ещё копироваться: ошибку не кэшируем
+        return {"error": str(e) or type(e).__name__}
+    with _OUT_LOCK:
+        _OUT_CACHE[folder] = (sig, item)
+    return dict(item)
+
+
 def list_out(out_dir):
     """Пакеты в OUT, от новых к старым. Нечитаемый пакет попадает в список с полем error."""
     try:
@@ -49,15 +73,16 @@ def list_out(out_dir):
         folder = os.path.join(out_dir, name)
         if name.startswith((".", "_")) or not os.path.isdir(folder) or not _is_package(folder):
             continue
-        item = {"name": name, "mtime": os.path.getmtime(folder)}
         try:
-            info = read_package(folder)
-            item.update({"format": info.get("format"), "msg_uid": info.get("msg_uid"),
-                         "from": info.get("source"), "to": info.get("receivers", []),
-                         "reg_number": info.get("doc_number"), "reg_date": info.get("doc_date")})
-        except Exception as e:  # пакет может ещё копироваться
-            item["error"] = str(e) or type(e).__name__
+            item = {"name": name, "mtime": os.path.getmtime(folder)}
+            item.update(_out_info(folder))
+        except OSError:  # пакет забрали, пока смотрели
+            continue
         items.append(item)
+    with _OUT_LOCK:  # ушедшие из этой папки OUT пакеты из кэша убираем
+        alive = {os.path.join(out_dir, i["name"]) for i in items}
+        for k in [k for k in _OUT_CACHE if os.path.dirname(k) == out_dir and k not in alive]:
+            del _OUT_CACHE[k]
     items.sort(key=lambda i: i["mtime"], reverse=True)
     return items
 
