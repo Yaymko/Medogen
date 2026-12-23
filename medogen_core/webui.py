@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from . import api, builder, digital, exchange, gas, importer, router, v27, v271, validate
 from .common import (CLASSES, KINDS, PLACES, RECEIPT_REASONS, REFUSAL_REASONS, WARNINGS,
-                     Directory, MedoError, dir_stamp, load_json, safe_dir_name)
+                     Directory, MedoError, dir_stamp, folder_sig, load_json, safe_dir_name)
 from .reply import read_package
 
 STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ui")
@@ -57,6 +57,8 @@ class App:
         self.journal = os.path.join(self.work, "_routing", "journal.jsonl")
         self.route_settle = router.SETTLE
         self.route_state = {}  # стенд-отправитель → состояние маршрута с запуска
+        self._cards = {}  # папка пакета → (отпечаток, карточка для списка), см. _list_card
+        self._cards_lock = threading.Lock()
         self.route_seen = {}  # стенд-отправитель → снимки пакетов OUT между проходами (router.route_once)
 
     # --- пути -------------------------------------------------------------------
@@ -307,6 +309,25 @@ class App:
             out.append(item)
         return out
 
+    def _list_card(self, folder):
+        """Карточка для списка «Пакеты» из кэша: пакет перечитывается, только если изменились
+        его файлы, манифест или сведения «Забран со стенда»."""
+        mpath = os.path.join(os.path.dirname(folder), "_manifests", os.path.basename(folder) + ".json")
+        sig = folder_sig(folder, mpath, self._taken_path(folder) or "")
+        with self._cards_lock:
+            hit = self._cards.get(folder)
+        if hit and hit[0] == sig:
+            card = hit[1]
+        else:
+            card = self.package_card(folder, with_errors=False)
+            card["_mtime"] = sig[0][1] if sig[0] else 0
+            with self._cards_lock:
+                self._cards[folder] = (sig, card)
+        card = dict(card)  # связи (_link) у каждой выдачи свои
+        card.pop("children", None)
+        card.pop("parent_id", None)
+        return card
+
     def packages(self):
         cards = []
         for base in (self.work, self.incoming):
@@ -320,12 +341,19 @@ class App:
                     except MedoError:
                         continue
                 try:
-                    cards.append(self.package_card(folder, with_errors=False))
+                    cards.append(self._list_card(folder))
                 except Exception:
                     continue
+        with self._cards_lock:  # удалённые пакеты не держим в памяти
+            alive = {c["folder"] for c in cards}
+            for k in [k for k in self._cards if k not in alive]:
+                del self._cards[k]
         _link(cards)
-        cards.sort(key=lambda c: os.path.getmtime(c["folder"]), reverse=True)
-        return cards[:300]
+        cards.sort(key=lambda c: c["_mtime"], reverse=True)
+        cards = cards[:300]
+        for c in cards:
+            del c["_mtime"]
+        return cards
 
     def delete_package(self, body):
         folder = self.pkg_path(body["id"])
@@ -598,8 +626,7 @@ class App:
     def route_journal(self, limit=200):
         if not os.path.isfile(self.journal):
             return {"items": []}
-        with open(self.journal, encoding="utf-8") as f:
-            lines = f.readlines()[-limit:]
+        lines = _tail_lines(self.journal, limit)
         items = []
         for line in reversed(lines):
             try:
@@ -692,6 +719,23 @@ def extract_zip(src, dest):
             if target != root and not target.startswith(root + os.sep):
                 raise MedoError(f"zip: недопустимый путь {m.filename}")
         z.extractall(dest, z.infolist())
+
+
+def _tail_lines(path, limit, block=64 * 1024):
+    """Последние limit строк файла: читается с конца блоками, а не весь журнал целиком."""
+    with open(path, "rb") as f:
+        f.seek(0, os.SEEK_END)
+        pos = f.tell()
+        data = b""
+        while pos > 0 and data.count(b"\n") <= limit:
+            step = min(block, pos)
+            pos -= step
+            f.seek(pos)
+            data = f.read(step) + data
+    lines = data.split(b"\n")
+    if pos > 0:
+        lines = lines[1:]  # первая строка блока может быть обрезана
+    return [x.decode("utf-8", "replace") for x in lines if x.strip()][-limit:]
 
 
 def _link(cards):
