@@ -102,6 +102,9 @@ a.btn { text-decoration: none; display: inline-block; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { font-size: 12px; color: var(--muted); font-weight: 600; }
+/* длинные имена папок/GUID не должны распирать таблицу и уводить кнопки за край карточки */
+td .mono { overflow-wrap: anywhere; }
+td.act { width: 1%; white-space: nowrap; }
 tr.click { cursor: pointer; }
 tr.click:hover td { background: var(--panel2); }
 tr.sel td { background: var(--accent-weak); }
@@ -1036,7 +1039,7 @@ function outCard() {
       h("td", {}, x.format || "?"),
       h("td", { class: "small" }, x.error ? h("span", { style: "color:var(--err)" }, "не читается: " + x.error) : (x.from?.name || "—") + " → " + ((x.to || []).map(o => o.name).join(", ") || "—")),
       h("td", { class: "small" }, x.reg_number ? `№${x.reg_number} от ${x.reg_date || ""}` : ""),
-      h("td", {}, h("button", { class: "btn small primary", type: "button", title: "Скопировать в medogen и перенести в OUTArchiveGen", onclick: () => takeOut(x.name) }, "Забрать"))))))));
+      h("td", { class: "act" }, h("button", { class: "btn small primary", type: "button", title: "Скопировать в medogen и перенести в OUTArchiveGen", onclick: () => takeOut(x.name) }, "Забрать"))))))));
   return card;
 }
 let ROUTES = null, ROUTE_JOURNAL = [], ROUTES_BUSY = false;
